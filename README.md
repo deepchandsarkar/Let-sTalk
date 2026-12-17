@@ -12,7 +12,27 @@ Backend: **Node + Express + Socket.IO**.
 - Message filter (phones, emails, links, socials, banned words → `***`)
 - **Games with your stranger** (invite → accept): 🎨 Scribble, 😈 Truth or Dare, 🤔 Would You Rather, ❌ Tic-Tac-Toe
 - Friend codes, save chat as picture, dark/light theme, sound + browser alerts
+- **Video calling between friends** (WebRTC, peer-to-peer): online dot + 📹 Call on the Friends tab
 - **Same navigation everywhere:** bottom tab bar on phones, the same bar as a left rail on laptop/desktop
+
+## Video calling (friends only)
+
+When two people become friends, the Friends tab shows who is **online** and a
+**📹 Call** button. Calls are 1-to-1 WebRTC: audio/video go peer-to-peer and
+never touch the server, which only relays invite/accept/decline/end and the
+offer/answer/ICE signaling between the two paired friends. In-call controls:
+mute, camera on/off, call timer, end call, and report & block.
+
+- **Both friends must be online** at the same time; offline/busy/declined/
+  no-answer (30s ring) are handled with a message.
+- **HTTPS is required** for camera/mic in browsers (Render provides it);
+  `http://localhost` also works for local testing.
+- A public Google **STUN** server is used to find a direct path. On strict /
+  symmetric NATs (some mobile networks) a direct path may fail — for reliable
+  public calling, add a **TURN** server (e.g. coturn, Twilio, Metered) to the
+  `iceServers` list in `client/src/call.jsx`.
+- **18+ safety:** calls are friends-only (never random strangers), keep
+  personal details private, and report & block is available during a call.
 
 ## Run locally (step 1)
 
@@ -110,6 +130,7 @@ server.js                 # Express + Socket.IO: matching, chat, filter, bans, g
 client/src/
 ├── main.jsx / App.jsx    # providers, tab shell + bottom nav / side rail
 ├── chat.jsx              # ChatProvider: ALL socket state (chat, invites, game on/off)
+├── call.jsx              # CallProvider + CallUI: friend presence + WebRTC video calls
 ├── settings.jsx          # theme / sound / alerts / toast
 ├── index.css             # the whole design system (tokens, layout, components)
 ├── components/           # Icon (SVG set + Logo), Dialog

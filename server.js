@@ -34,6 +34,7 @@ const strikes = new Map();    // deviceId -> count
 const blocks = new Map();     // deviceId -> Set<deviceId>
 const reports = [];           // {at, reporter, reported, reason, chatId}
 const inbox = [];             // help / feedback / appeals
+const byCode = new Map();     // friendCode -> Set<socketId> (presence + calls)
 let chatSeq = 0;
 const GAMES = new Set(['scribble', 'tod', 'wyr', 'ttt']);
 
@@ -61,6 +62,30 @@ function addStrike(deviceId, socket) {
 function blockedPair(a, b) {
   return (blocks.get(a) && blocks.get(a).has(b)) ||
          (blocks.get(b) && blocks.get(b).has(a));
+}
+
+/* ---------------- friend presence + video calls ---------------- */
+const CALL_RING_MS = 30000;
+function onlineCodes(codes) {
+  return (codes || []).filter((c) => byCode.has(c) && byCode.get(c).size > 0);
+}
+function pushPresence() {
+  for (const u of users.values()) {
+    if (u.watchCodes && u.watchCodes.length) {
+      io.to(u.socketId).emit('presence', { online: onlineCodes(u.watchCodes) });
+    }
+  }
+}
+function clearCall(user, reason, notifyPeer = true) {
+  const peer = user.callPeer ? users.get(user.callPeer) : null;
+  clearTimeout(user.callTimer);
+  user.callPeer = null; user.callState = null; user.callTimer = null;
+  if (peer) {
+    clearTimeout(peer.callTimer);
+    peer.callPeer = null; peer.callState = null; peer.callTimer = null;
+    if (notifyPeer) io.to(peer.socketId).emit('call:ended', { reason: reason || 'ended' });
+  }
+  return peer;
 }
 
 /* ---------------- message filtering ---------------- */
@@ -166,6 +191,10 @@ io.on('connection', (socket) => {
     friendWants: false,
     friendPrompted: false,
     lastMsgAt: 0,
+    watchCodes: [],
+    callPeer: null,
+    callState: null, // 'ringing-out' | 'ringing-in' | 'active'
+    callTimer: null,
   };
   users.set(socket.id, user);
   broadcastOnline();
@@ -174,8 +203,92 @@ io.on('connection', (socket) => {
   socket.on('register', ({ deviceId, friendCode } = {}) => {
     user.deviceId = String(deviceId || socket.id).slice(0, 80);
     user.friendCode = String(friendCode || '').slice(0, 40);
+    if (user.friendCode) {
+      if (!byCode.has(user.friendCode)) byCode.set(user.friendCode, new Set());
+      byCode.get(user.friendCode).add(socket.id);
+    }
     const until = isBanned(user.deviceId);
     if (until) socket.emit('banned', { until });
+    pushPresence();
+  });
+
+  socket.on('presence:watch', ({ codes } = {}) => {
+    user.watchCodes = Array.isArray(codes)
+      ? codes.map((c) => String(c).slice(0, 40)).filter(Boolean).slice(0, 200)
+      : [];
+    socket.emit('presence', { online: onlineCodes(user.watchCodes) });
+  });
+
+  /* Video call signaling. Media is peer-to-peer (WebRTC); the server only
+     relays invite/accept/decline/end and offer/answer/ICE between the two
+     paired callers. */
+  socket.on('call:invite', ({ code } = {}) => {
+    const targetCode = String(code || '').slice(0, 40);
+    const fail = (reason) => socket.emit('call:failed', { reason, code: targetCode });
+    if (!user.friendCode || !targetCode || targetCode === user.friendCode) return fail('offline');
+    if (isBanned(user.deviceId)) return fail('banned');
+    if (user.callPeer) return fail('busy');
+    const ids = byCode.get(targetCode);
+    if (!ids || !ids.size) return fail('offline');
+    let target = null;
+    for (const id of ids) {
+      const u = users.get(id);
+      if (u && u.socketId !== socket.id) { target = u; break; }
+    }
+    if (!target) return fail('offline');
+    if (target.callPeer) return fail('busy');
+    if (blockedPair(user.deviceId, target.deviceId)) return fail('blocked');
+    user.callPeer = target.socketId; user.callState = 'ringing-out';
+    target.callPeer = socket.id; target.callState = 'ringing-in';
+    const timer = setTimeout(() => {
+      if (user.callState === 'ringing-out') {
+        socket.emit('call:ended', { reason: 'timeout' });
+        clearCall(user, 'timeout');
+      }
+    }, CALL_RING_MS);
+    user.callTimer = timer; target.callTimer = timer;
+    socket.emit('call:ringing', { code: targetCode });
+    io.to(target.socketId).emit('call:incoming', { code: user.friendCode });
+  });
+
+  socket.on('call:accept', () => {
+    const peer = user.callPeer && users.get(user.callPeer);
+    if (!peer || user.callState !== 'ringing-in') return;
+    clearTimeout(user.callTimer);
+    user.callState = 'active'; peer.callState = 'active';
+    user.callTimer = peer.callTimer = null;
+    socket.emit('call:accepted', { code: peer.friendCode, initiator: false });
+    io.to(peer.socketId).emit('call:accepted', { code: user.friendCode, initiator: true });
+  });
+
+  socket.on('call:decline', () => {
+    if (user.callState === 'ringing-in') clearCall(user, 'declined');
+  });
+
+  socket.on('call:end', () => {
+    if (user.callPeer) clearCall(user, 'ended');
+  });
+
+  socket.on('call:signal', ({ data } = {}) => {
+    if (!user.callPeer || user.callState !== 'active' || !data) return;
+    if (JSON.stringify(data).length > 30000) return;
+    io.to(user.callPeer).emit('call:signal', { data });
+  });
+
+  socket.on('call:report-block', () => {
+    const peer = user.callPeer && users.get(user.callPeer);
+    if (peer) {
+      reports.push({
+        at: new Date().toISOString(), reporter: user.deviceId,
+        reported: peer.deviceId, reason: 'video-call', chatId: null,
+      });
+      console.log('[report]', reports[reports.length - 1]);
+      if (!blocks.has(user.deviceId)) blocks.set(user.deviceId, new Set());
+      blocks.get(user.deviceId).add(peer.deviceId);
+      addStrike(peer.deviceId, io.sockets.sockets.get(peer.socketId));
+    }
+    if (user.callPeer) clearCall(user, 'blocked');
+    socket.emit('call:ended', { reason: 'blocked' });
   });
 
   socket.on('find', ({ scope } = {}) => {
@@ -292,9 +405,15 @@ io.on('connection', (socket) => {
   });
 
   socket.on('disconnect', () => {
+    if (user.callPeer) clearCall(user, 'disconnected');
     endChat(user, 'left');
+    if (user.friendCode && byCode.has(user.friendCode)) {
+      byCode.get(user.friendCode).delete(socket.id);
+      if (!byCode.get(user.friendCode).size) byCode.delete(user.friendCode);
+    }
     users.delete(socket.id);
     broadcastOnline();
+    pushPresence();
   });
 });
 

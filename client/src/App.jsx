@@ -2,6 +2,7 @@ import { NavLink, Route, Routes, useLocation } from 'react-router-dom';
 import Dialog from './components/Dialog.jsx';
 import Icon, { Logo } from './components/Icon.jsx';
 import { useChat } from './chat.jsx';
+import { CallUI } from './call.jsx';
 import Chat from './pages/Chat.jsx';
 import Friends from './pages/Friends.jsx';
 import Games from './pages/Games.jsx';
@@ -39,6 +40,8 @@ export default function App() {
           </NavLink>
         ))}
       </nav>
+
+      <CallUI />
 
       {c.invite && (
         <Dialog>

@@ -118,7 +118,7 @@ export default function Chat() {
         })}
       </div>
 
-      {c.typing && <div className="small" style={{ padding: '0 16px 6px' }}>Stranger is typing…</div>}
+      {c.typing && <div className="small" style={{ padding: '0 16px 6px' }}>Stranger is typing <span className="dots"><i /><i /><i /></span></div>}
       {replyTo && <div className="note"><span>Replying to: {replyTo}</span><button onClick={() => setReplyTo(null)}>✕</button></div>}
 
       <form className="composer" onSubmit={send}>
